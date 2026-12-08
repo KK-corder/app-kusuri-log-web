@@ -25,7 +25,7 @@ function boot(initial = fixture(), storage = new Map([[STORE_KEY, JSON.stringify
     });
     return elements.get(selector);
   };
-  const nav = ['today','journal','medications','appointments','settings'].map(tab => {
+  const nav = ['today','journal','manage','medications','appointments','settings'].map(tab => {
     const el = element(`nav-${tab}`); el.dataset.tab = tab; return el;
   });
   const context = vm.createContext({
@@ -200,7 +200,8 @@ test('partial and zero stock, skipped deletion, missing medication and historica
 
 test('old version 4 store survives unchanged; version 3 IDs migrate without losing records', () => {
   const data = fixture(), app = boot(data);
-  assert.deepEqual(app.saved(), data);
+  // 12/8: 前の記録はそのまま。足したのは空の stockAdjustments だけ
+  assert.deepEqual(app.saved(), {...data, stockAdjustments:[]});
   app.history(); assert.equal(recordIDs(app.html()).length, 69);
   const legacy = fixture(); legacy.version = 3;
   legacy.doseLogs.forEach(l => { delete l.scheduledDay; delete l.scheduledTime; delete l.stockReduction; });
@@ -245,8 +246,36 @@ test('Today take, skip, undo, navigation and other tabs still render', () => {
   app.click('take', 'test-a', '08:00'); assert.equal(stock(app), 99);
   app.click('undo-dose', app.saved().doseLogs[0].id); assert.equal(stock(app), 100);
   app.click('skip', 'test-a', '08:00'); assert.equal(stock(app), 100);
-  app.click('previous-day'); app.click('next-day'); assert.match(app.html(), /2026年10月18日/);
+  app.click('previous-day'); assert.match(app.html(), /2026年10月17日/); assert.match(app.html(), /今日へ ›/);
+  app.click('return-today'); assert.match(app.html(), /今日やること/); assert.doesNotMatch(app.html(), /今日へ ›/); // 今日の日付は上の見出しに出る
   app.tab('medications'); assert.match(app.html(), /テスト定時薬A/);
   app.tab('appointments'); assert.match(app.html(), /通院記録はありません/);
   app.tab('settings'); assert.match(app.html(), /書き出す/); assert.match(app.html(), /復元する/);
+});
+
+test('12/8 作り直し: 今日は時間帯ごと、体調は朝と夜に 1 回ずつ、数えて直すと差が残り、薬と通院に 1 ページでまとまる', () => {
+  const app = boot();
+  app.tab('today');
+  let html = app.html();
+  assert.match(html, /<h2>朝<\/h2>/); assert.match(html, /<h2>夜<\/h2>/);
+  assert.match(html, /今日やること/);
+  // 12:00 の体調 3 は朝の欄に入っていて、夜の欄だけ 5 つのボタンが出る
+  assert.match(html, /体調 3/);
+  assert.equal((html.match(/data-action="condition"/g) || []).length, 5);
+  app.click('condition', '4'); // いまは 15:00 なので夜の体調
+  html = app.html();
+  assert.equal((html.match(/data-action="condition"/g) || []).length, 0); // 朝と夜の 2 回がそろった
+  assert.match(html, /体調 4/);
+  const before = stock(app);
+  app.run("globalThis.prompt = () => '7'");
+  app.tab('manage');
+  assert.match(app.html(), /テスト定時薬A/); assert.match(app.html(), /通院記録はありません/); assert.match(app.html(), /書き出す/);
+  app.click('recount', 'test-a');
+  assert.equal(stock(app), 7);
+  const adj = app.saved().stockAdjustments;
+  assert.equal(adj.length, 1); assert.equal(adj[0].before, before); assert.equal(adj[0].after, 7);
+  assert.match(app.html(), new RegExp(`アプリ ${before} → 実際 7`));
+  app.run("globalThis.prompt = () => 'abc'"); app.run("globalThis.alert = () => {}");
+  app.click('recount', 'test-a');
+  assert.equal(app.saved().stockAdjustments.length, 1); // 数字でなければ記録しない
 });

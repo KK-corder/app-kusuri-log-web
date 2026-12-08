@@ -121,3 +121,26 @@ dialog::backdrop { background: var(--backdrop); }
 .choice-list span { overflow-wrap: anywhere; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .delete-button { width: 100%; margin-top: 24px; }
+
+/* 12/8 作り直し: 今日は時間帯ごとのチェックリスト・タブは 3 つ・数えて直す */
+.day-bar { display: flex; align-items: center; justify-content: space-between; margin: 0 16px 4px; }
+.day-bar strong { font-size: 15px; }
+button.link { border: 0; background: none; color: var(--accent); font-size: 15px; padding: 10px 4px; min-height: 44px; }
+.todo-count { display: flex; align-items: baseline; gap: 10px; margin: 8px 16px 0; padding: 14px 16px; border-radius: 12px; background: var(--surface); }
+.todo-count b { font-size: 26px; font-variant-numeric: tabular-nums; }
+.todo-count span { color: var(--secondary-text); font-size: 15px; }
+.todo-count.all b { color: #34C759; }
+.check-row { display: flex; align-items: center; gap: 12px; padding-top: 10px; padding-bottom: 10px; }
+.check-row .time { width: 46px; flex: none; align-self: center; font-weight: 500; color: var(--secondary-text); }
+.check-row h3 { font-size: 17px; }
+.check-row .meta button.link { padding: 0 4px; min-height: 44px; font-size: 14px; vertical-align: middle; }
+.check { flex: none; width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--separator); background: none; color: #fff; font-size: 20px; font-weight: 700; display: grid; place-items: center; }
+.check.on { background: #34C759; border-color: #34C759; }
+.check.skipped { background: var(--control); border-color: var(--control); color: var(--secondary-text); }
+.mood { display: flex; gap: 4px; flex: none; }
+.mood button { width: 40px; height: 44px; border: 0; border-radius: 10px; background: var(--control); color: var(--accent); font-size: 17px; font-weight: 600; }
+.mini-actions { display: flex; gap: 8px; }
+.mini-actions button.link { padding: 0 2px; min-height: 44px; font-size: 14px; }
+.manage-add { margin: 8px 16px 0; }
+.recount { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.recount-last { margin-top: 6px; }

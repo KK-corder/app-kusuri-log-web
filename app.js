@@ -1,5 +1,5 @@
 const STORE_KEY = 'kusuri-log-web-v1';
-const emptyStore = () => ({version:4, medications:[], doseLogs:[], appointments:[], journal:[], settings:{showNotificationDetails:false}});
+const emptyStore = () => ({version:4, medications:[], doseLogs:[], appointments:[], journal:[], stockAdjustments:[], settings:{showNotificationDetails:false}});
 let store = loadStore(), tab = 'today', editing = null;
 let selectedDay = dayKey(new Date()), followToday = true, chartDays = 30;
 let journalView = 'condition', doseMedication = '', doseHistoryDays = 14;
@@ -44,6 +44,8 @@ function normalizeStore(value) {
     return {...m, kind:m.kind || 'scheduled', times:Array.isArray(m.times) ? m.times : [],
       createdAt:m.createdAt || oldest?.completedAt || now, archived:m.archived ?? false};
   });
+  // 12/8: 「数えて直す」の記録（前の形にはないので空で補う）
+  value.stockAdjustments = Array.isArray(value.stockAdjustments) ? value.stockAdjustments : [];
   value.appointments = (value.appointments || []).map(a => ({...a, visitCost:Number(a.visitCost)||0,
     prescriptionCost:Number(a.prescriptionCost)||0, medicationIDs:Array.isArray(a.medicationIDs) ? a.medicationIDs : []}));
   return value;
@@ -69,15 +71,17 @@ function editable(type, id) {
 }
 function render() {
   if (followToday) selectedDay = dayKey(new Date());
+  const navTab = ['medications', 'appointments', 'settings'].includes(tab) ? 'manage' : tab;
   document.querySelectorAll('nav button').forEach(b => {
-    b.classList.toggle('active', b.dataset.tab === tab);
-    if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    b.classList.toggle('active', b.dataset.tab === navTab);
+    if (b.dataset.tab === navTab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
-  const titles = {today:'今日', medications:'薬', appointments:'通院', journal:'経過', settings:'設定'};
+  // 12/8 からタブは 3 つ（今日・経過・薬と通院）。前のタブの名前は「薬と通院」へまとめる
+  const titles = {today:'今日', journal:'経過', manage:'薬と通院', medications:'薬と通院', appointments:'薬と通院', settings:'薬と通院'};
   $('#page-title').textContent = titles[tab];
-  $('#add-button').hidden = tab === 'today' || tab === 'settings' || (tab === 'journal' && journalView === 'dose');
+  $('#add-button').hidden = tab !== 'journal' || journalView === 'dose';
   $('#today-label').textContent = new Intl.DateTimeFormat('ja-JP', {month:'long', day:'numeric', weekday:'short'}).format(new Date());
-  ({today:renderToday, medications:renderMedications, appointments:renderAppointments, journal:renderJournal, settings:renderSettings})[tab]();
+  ({today:renderToday, journal:renderJournal, manage:renderManage, medications:renderManage, appointments:renderManage, settings:renderManage})[tab]();
 }
 function isScheduled(m, day) {
   return m.kind === 'scheduled' && m.active !== false && !m.archived && dayDate(day) >= dayDate(dayKey(m.createdAt));
@@ -137,15 +141,46 @@ function nextAppointmentRows(now) {
   return (upcoming ? `<div class="list-row"><h3>${esc(upcoming.hospital)}</h3><div class="meta">${dateText(upcoming.date)}</div></div>` : '') +
     (latest?.actions?.trim() ? `<div class="list-row"><h3>次回までにやること</h3><p>${esc(latest.actions)}</p></div>` : '');
 }
+// 時間帯: 朝（〜10:59）・昼（11:00〜15:59）・夜（16:00〜）。体調は朝と夜に 1 回ずつ（本人 12/8）
+const SLOTS = [['morning', '朝'], ['noon', '昼'], ['night', '夜']];
+function slotOf(time) { const h = Number(String(time).split(':')[0]); return h < 11 ? 'morning' : h < 16 ? 'noon' : 'night'; }
+function conditionSlot(j) { return new Date(j.date).getHours() < 15 ? 'morning' : 'night'; }
+const CONDITION_LABELS = ['とても悪い', '悪い', 'ふつう', '良い', 'とても良い'];
+function conditionRow(slot, entries, isToday) {
+  const j = entries.find(x => conditionSlot(x) === slot);
+  if (j) return `<article class="list-row check-row"><div class="grow"><h3>体調 ${esc(j.condition)}<span class="meta"> ${esc(CONDITION_LABELS[j.condition-1] ?? '')}・${timeText(j.date)}</span></h3>${j.note ? `<p>${esc(j.note)}</p>` : ''}<div class="mini-actions">${button('メモ', 'edit-journal', j.id, 'link')}${isToday ? button('取り消す', 'undo-condition', j.id, 'link') : ''}</div></div><span class="check on" aria-hidden="true">✓</span></article>`;
+  if (!isToday) return '';
+  return `<article class="list-row check-row"><div class="grow"><h3>体調</h3><div class="meta">押すだけで記録</div></div><div class="mood">${CONDITION_LABELS.map((label, i) => `<button type="button" data-action="condition" data-id="${i+1}" aria-label="体調 ${i+1} ${label}">${i+1}</button>`).join('')}</div></article>`;
+}
+function checkRow({m, time, log}, now) {
+  const recorded = log && log.status !== 'pending';
+  const planned = dayDate(selectedDay);
+  const [hour, minute] = time.split(':').map(Number);
+  planned.setHours(hour, minute, 0, 0);
+  const overdue = !recorded && planned < now;
+  const snapshot = log || m;
+  const state = recorded ? `<span>${esc(takenText(log))}</span>` : overdue ? '<span class="warning">まだ</span>' : '<span>まだ</span>';
+  const right = recorded
+    ? `<button type="button" class="check ${log.status === 'taken' ? 'on' : 'skipped'}" data-action="undo-dose" data-id="${esc(log.id)}" aria-label="${esc(snapshot.name)} の記録を取り消す">${log.status === 'taken' ? '✓' : '–'}</button>`
+    : `<button type="button" class="check" data-action="take" data-id="${esc(m?.id)}" data-time="${esc(time)}" aria-label="${esc(snapshot.name)} を服用した"></button>`;
+  return `<article class="list-row check-row"><div class="time">${esc(time)}</div><div class="grow"><h3>${esc(snapshot.name)}</h3><div class="meta">${doseDescription(snapshot)}・${state}${recorded ? '' : ` ${button('見送る', 'skip', m?.id, 'link', `data-time="${esc(time)}"`)}`}</div></div>${right}</article>`;
+}
 function renderToday() {
   const now = new Date(), isToday = selectedDay === dayKey(now), rows = schedules(selectedDay);
   const dateLabel = new Intl.DateTimeFormat('ja-JP', {year:'numeric', month:'long', day:'numeric', weekday:'short'}).format(dayDate(selectedDay));
-  const conditions = store.journal.filter(j => dayKey(j.date) === selectedDay).sort((a, b) => new Date(b.date)-new Date(a.date));
-  const labels = ['とても悪い', '悪い', 'ふつう', '良い', 'とても良い'];
-  app.innerHTML = `<section class="date-navigation group" aria-label="表示する日付"><div class="date-controls">${button('前の日', 'previous-day')}<strong>${esc(dateLabel)}</strong>${button('次の日', 'next-day', '', 'secondary', isToday ? 'disabled' : '')}</div>${!isToday ? button('今日に戻る', 'return-today') : ''}</section>` +
-    (isToday ? section('体調', `<div class="condition-buttons">${labels.map((label, i) => `<button type="button" data-action="condition" data-id="${i+1}" aria-label="体調 ${i+1} ${label}"><strong>${i+1}</strong><span>${label}</span></button>`).join('')}</div>${conditions.map(j => `<div class="list-row"><h3>${timeText(j.date)} 体調 ${esc(j.condition)}</h3>${j.note ? `<p>${esc(j.note)}</p>` : ''}<div class="actions">${button('メモを追加', 'edit-journal', j.id)}${button('取り消す', 'undo-condition', j.id)}</div></div>`).join('')}`) : '') +
-    section('服薬', rows.map(row => scheduledRow(row, now)).join('')) + section('頓服薬', asNeededRows(isToday)) +
-    (isToday ? section('残量が少ない薬', lowStockRows()) + section('次回の通院', nextAppointmentRows(now)) : '');
+  const conditions = store.journal.filter(j => dayKey(j.date) === selectedDay).sort((a, b) => new Date(a.date)-new Date(b.date));
+  const filled = new Set(conditions.map(conditionSlot));
+  const total = rows.length + (isToday ? 2 : 0);
+  const done = rows.filter(r => r.log && r.log.status !== 'pending').length + (isToday ? ['morning', 'night'].filter(x => filled.has(x)).length : 0);
+  const head = `<section class="day-bar" aria-label="表示する日付">${button('‹ 前の日', 'previous-day', '', 'link')}${isToday ? '' : `<strong>${esc(dateLabel)}</strong>`}${isToday ? '<span></span>' : button('今日へ ›', 'return-today', '', 'link')}</section>` +
+    (total ? `<section class="todo-count ${done === total ? 'all' : ''}"><b>${done} / ${total}</b><span>${isToday ? '今日やること' : 'この日の記録'}</span></section>` : '');
+  const groups = SLOTS.map(([slot, label]) => {
+    const meds = rows.filter(r => slotOf(r.time) === slot).map(r => checkRow(r, now)).join('');
+    const mood = slot === 'noon' ? '' : conditionRow(slot, conditions, isToday);
+    return section(label, (slot === 'night' ? meds + mood : mood + meds));
+  }).join('');
+  const others = section('頓服薬', asNeededRows(isToday)) + (isToday ? section('残量が少ない薬', lowStockRows()) + section('次回の通院', nextAppointmentRows(now)) : '');
+  app.innerHTML = head + groups + others;
 }
 function recordDose(m, status, time = '', asNeeded = false) {
   if (!m || m.archived) return;
@@ -187,22 +222,53 @@ function prescriptionHistory(medicationID) {
 function medicationCards(values) {
   return values.map(m => {
     const history = prescriptionHistory(m.id);
-    return `<article class="list-row editable" ${editable('medication', m.id)}><div class="row"><div class="grow"><h3>${esc(m.name)}</h3><div class="meta">${doseDescription(m)}　残り ${esc(m.stock)}${esc(m.unit)}<br>${m.kind === 'asNeeded' ? '頓服薬' : m.times.map(esc).join('、')}${history.length ? `<br>処方記録：${history.slice(0,3).map(a => `${new Date(a.date).toLocaleDateString('ja-JP')} ${esc(a.hospital)}`).join('<br>')}` : ''}</div></div><span class="edit-label">編集</span></div></article>`;
+    return `<article class="list-row editable" ${editable('medication', m.id)}><div class="row"><div class="grow"><h3>${esc(m.name)}</h3><div class="meta">${doseDescription(m)}　残り ${esc(m.stock)}${esc(m.unit)}<br>${m.kind === 'asNeeded' ? '頓服薬' : m.times.map(esc).join('、')}${history.length ? `<br>処方記録：${history.slice(0,3).map(a => `${new Date(a.date).toLocaleDateString('ja-JP')} ${esc(a.hospital)}`).join('<br>')}` : ''}</div></div><span class="edit-label">編集</span></div>${m.archived ? '' : `<div class="recount">${daysLeftText(m)}${button('数えて直す', 'recount', m.id, 'secondary')}</div>${lastRecountText(m)}`}</article>`;
   }).join('');
 }
-function renderMedications() {
-  app.innerHTML = store.medications.length ? section('定時薬', medicationCards(store.medications.filter(m => m.kind === 'scheduled' && !m.archived))) +
+// 残り何日分（定時薬）・何回分（頓服薬）。記録と表示だけで、判断はしない
+function daysLeftText(m) {
+  const scheduled = m.kind === 'scheduled', amount = Number(m.dose) * (scheduled ? new Set(m.times).size : 1);
+  if (!(amount > 0)) return '<span></span>';
+  return `<span class="meta">あと ${Math.floor(Number(m.stock)/amount)}${scheduled ? '日分' : '回分'}</span>`;
+}
+function lastRecountText(m) {
+  const last = store.stockAdjustments.filter(x => x.medicationID === m.id).sort((a, b) => new Date(b.date)-new Date(a.date))[0];
+  if (!last) return '';
+  const diff = Number((last.after-last.before).toFixed(10));
+  return `<div class="meta recount-last">${new Date(last.date).toLocaleDateString('ja-JP')} に数えて直した：アプリ ${esc(last.before)} → 実際 ${esc(last.after)}（${diff > 0 ? '+' : ''}${esc(diff)}）</div>`;
+}
+// 実際に数えた数に合わせ、差を記録に残す（どこでずれるかを後で見られるように）
+function recount(id) {
+  const m = store.medications.find(x => x.id === id);
+  if (!m) return;
+  const value = prompt(`${m.name} の今の数を入れてください（${m.unit || ''}）`, String(m.stock));
+  if (value === null) return;
+  const n = Number(String(value).trim());
+  if (!Number.isFinite(n) || n < 0) { alert('0 以上の数字で入れてください'); return; }
+  store.stockAdjustments.push({id:uuid(), medicationID:id, date:new Date().toISOString(), before:Number(m.stock), after:n});
+  m.stock = n;
+  save(); render();
+}
+function renderMedications() { renderManage(); }
+function medicationsHtml() {
+  return store.medications.length ? section('定時薬', medicationCards(store.medications.filter(m => m.kind === 'scheduled' && !m.archived))) +
     section('頓服薬', medicationCards(store.medications.filter(m => m.kind === 'asNeeded' && !m.archived))) +
-    section('服用をやめた薬', medicationCards(store.medications.filter(m => m.archived))) : empty('薬が未登録です', '右上の＋から登録してください');
+    section('服用をやめた薬', medicationCards(store.medications.filter(m => m.archived))) : empty('薬が未登録です', '下の「薬を登録」から登録してください');
+}
+// 薬と通院: 薬の一覧・通院の記録・設定を 1 つのページに（12/8）
+function renderManage() {
+  const add = `<div class="actions manage-add">${button('＋ 薬を登録', 'add-medication', '', 'secondary')}${button('＋ 通院を記録', 'add-appointment', '', 'secondary')}</div>`;
+  app.innerHTML = add + medicationsHtml() + `<section class="section"><h2>通院</h2>${appointmentsHtml()}</section>` + settingsHtml();
 }
 function yen(value) { return new Intl.NumberFormat('ja-JP', {style:'currency', currency:'JPY', maximumFractionDigits:0}).format(Number(value)||0); }
 function medicationNames(ids = []) { return ids.map(id => store.medications.find(m => m.id === id)?.name).filter(Boolean); }
-function renderAppointments() {
+function renderAppointments() { renderManage(); }
+function appointmentsHtml() {
   const values = [...store.appointments].sort((a, b) => new Date(b.date)-new Date(a.date));
-  app.innerHTML = values.length ? `<div class="group">${values.map(x => {
+  return values.length ? `<div class="group">${values.map(x => {
     const prescribed = medicationNames(x.medicationIDs);
     return `<article class="list-row"><div class="editable" ${editable('appointment', x.id)}><h3>${esc(x.hospital)}</h3><div class="meta">${dateText(x.date)}<br>診察 ${yen(x.visitCost)}・処方薬 ${yen(x.prescriptionCost)}・合計 ${yen(x.visitCost+x.prescriptionCost)}${prescribed.length ? `<br>処方された薬：${prescribed.map(esc).join('、')}` : ''}</div>${x.notes ? `<p>${esc(x.notes)}</p>` : ''}</div><div class="actions">${button('Googleカレンダー', 'calendar', x.id)}</div></article>`;
-  }).join('')}</div>` : empty('通院記録はありません', '右上の＋から記録してください');
+  }).join('')}</div>` : empty('通院記録はありません', '上の「通院を記録」から記録してください');
 }
 function addCalendar(id) {
   const x = store.appointments.find(v => v.id === id), start = new Date(x.date), end = new Date(start.getTime()+3600000);
@@ -272,8 +338,9 @@ function doseHistory() {
   return (logs.length ? picker : empty('服用の記録はまだありません')) + (days || (logs.length ? empty('この期間の服用の記録はありません') : '')) +
     (filtered.some(l => dayDate(l.scheduledDay) < from) ? button('もっと見る', 'more-doses') : '');
 }
-function renderSettings() {
-  app.innerHTML = section('通知', `<label class="list-row setting"><div><h3>通知に薬名を表示</h3><div class="meta">Web版の通知は補助機能です</div></div><input id="notification-details" type="checkbox" ${store.settings.showNotificationDetails ? 'checked' : ''}></label>`) +
+function renderSettings() { renderManage(); }
+function settingsHtml() {
+  return section('通知', `<label class="list-row setting"><div><h3>通知に薬名を表示</h3><div class="meta">Web版の通知は補助機能です</div></div><input id="notification-details" type="checkbox" ${store.settings.showNotificationDetails ? 'checked' : ''}></label>`) +
     section('バックアップ', `<div class="list-row"><p class="notice">データはこのブラウザの端末内に保存されています。アプリのデータ消去や端末故障に備え、定期的にファイルを書き出してください。JSONには入力内容がそのまま含まれます。</p><div class="actions">${button('書き出す', 'export', '', 'primary')}${button('復元する', 'import')}</div></div>`) +
     section('このアプリについて', '<div class="list-row"><p class="notice">入力された内容の記録と表示だけを行います。薬・症状・通院内容について判断や助言は行いません。Googleカレンダーはボタンを押したときだけ開きます。</p></div>');
 }
@@ -391,6 +458,9 @@ app.addEventListener('click', e => {
   else if (action === 'journal-view') { journalView = id; render(); }
   else if (action === 'more-doses') { doseHistoryDays += 14; render(); }
   else if (action === 'calendar') addCalendar(id);
+  else if (action === 'add-medication') openEditor('medication');
+  else if (action === 'add-appointment') openEditor('appointment');
+  else if (action === 'recount') recount(id);
   else if (action === 'export') exportBackup();
   else if (action === 'import') $('#backup-input').click();
 });
