@@ -61,6 +61,8 @@ const stock = (app, id = 'test-a') => app.saved().medications.find(m => m.id ===
 
 test('initial condition view is unchanged; history has 14 chronological day groups and all row fields', () => {
   const app = boot(); app.tab('journal');
+  assert.equal(app.element('#add-button').hidden, true); // 12/8 夜からカレンダーが先
+  app.click('journal-view', 'condition');
   assert.match(app.html(), /体調の推移/); assert.match(app.html(), /condition-chart/); assert.match(app.html(), /テスト記録/);
   assert.equal(app.element('#add-button').hidden, false);
   app.click('journal-view', 'dose');
@@ -278,4 +280,45 @@ test('12/8 作り直し: 今日は時間帯ごと、体調は朝と夜に 1 回�
   app.run("globalThis.prompt = () => 'abc'"); app.run("globalThis.alert = () => {}");
   app.click('recount', 'test-a');
   assert.equal(app.saved().stockAdjustments.length, 1); // 数字でなければ記録しない
+});
+
+test('12/8 夜: 今日の上に、やることの数・連続日数・この 7 日。カレンダーで日ごとの服用・体調・通院、押すとその日を記録できる', () => {
+  const data = fixture();
+  // 10/17 の B 20:00 を服用にして、10/17 を「全部飲んだ」日にする
+  const b17 = data.doseLogs.find(l => l.id === 'test-b-2026-10-17-20:00'); b17.status = 'taken'; b17.stockReduction = 0.5;
+  data.appointments = [{id:'ap', hospital:'テスト病院', date:'2026-10-10T10:00:00+09:00', nextDate:'2026-10-30T10:00:00+09:00', visitCost:0, prescriptionCost:0, medicationIDs:[]}];
+  const app = boot(data);
+  let html = app.html();
+  assert.match(html, /今日やること/);
+  assert.match(html, /class="week"/);
+  assert.equal((html.match(/class="wk /g) || []).length, 7);
+  assert.match(html, /次の通院 テスト病院/); // お知らせにまとまる
+  assert.doesNotMatch(html, /‹ 前の日/); // 前の日はカレンダーから
+  // 10/18 はまだ全部ではない（B の 20:00 が見送り → 記録はそろっている）ので、連続日数が出る
+  assert.match(html, /日つづけて記録/);
+  app.tab('journal');
+  html = app.html();
+  assert.match(html, /2026年10月/);
+  assert.match(html, /data-id="2026-10-17"[^>]*aria-label="10月17日 全部服用"/);
+  assert.match(html, /class="cal-cell part[^"]*" data-action="cal-day" data-id="2026-10-16"/);
+  assert.match(html, /class="cal-cell[^"]*visit[^"]*" data-action="cal-day" data-id="2026-10-10"/);
+  assert.match(html, /<i class="cond c3">3<\/i>/); // 10/18 の体調
+  assert.match(html, /data-id="2026-10-19" disabled/); // 先の日は押せない
+  // 前の日を押すと、その日の記録が下に出て、そこで記録を直せる
+  app.click('cal-day', '2026-10-16');
+  html = app.html();
+  assert.match(html, /10月16日/);
+  const before = stock(app);
+  app.click('take', 'test-a', '20:00'); // 10/16 20:00 は取り消されていて空いている
+  assert.equal(stock(app), before - 1);
+  assert.ok(app.saved().doseLogs.some(l => l.scheduledDay === '2026-10-16' && l.scheduledTime === '20:00' && l.medicationID === 'test-a'));
+  assert.match(app.html(), /class="cal-cell[^"]*sel[^"]*" data-action="cal-day" data-id="2026-10-16"/);
+  // 前の月へ
+  app.click('cal-prev');
+  assert.match(app.html(), /2026年9月/);
+  app.click('cal-next'); app.click('cal-next'); // 今月より先へは進まない
+  assert.match(app.html(), /2026年10月/);
+  // 今日のタブに戻ると今日
+  app.tab('today');
+  assert.match(app.html(), /今日やること/);
 });
